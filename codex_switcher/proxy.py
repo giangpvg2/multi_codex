@@ -107,6 +107,7 @@ class Proxy:
             self.internal.pop(key, None)
 
     async def start_backend(self, reinitialize=False):
+        self.store.ensure_active_auth()
         self.proc = await asyncio.create_subprocess_exec(
             self.store.binary(), *self.args, env=self.store.env(),
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,

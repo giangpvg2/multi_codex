@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import re
@@ -31,6 +32,31 @@ def valid_auth(path):
                     and tokens.get('account_id'))
     except (ValueError, OSError, AttributeError):
         return False
+
+
+def auth_identity(path):
+    """Return (account_id, user_key) so distinct users in one Team workspace do not collide."""
+    data = json.loads(Path(path).read_text())
+    tokens = data.get('tokens') or {}
+    account_id = tokens.get('account_id')
+    user_key = None
+    for key in ('id_token', 'access_token'):
+        token = tokens.get(key) or ''
+        parts = token.split('.')
+        if len(parts) < 2:
+            continue
+        try:
+            payload = parts[1] + '=' * (-len(parts[1]) % 4)
+            claims = json.loads(base64.urlsafe_b64decode(payload))
+        except (ValueError, UnicodeDecodeError):
+            continue
+        auth_claim = claims.get('https://api.openai.com/auth') or {}
+        profile = claims.get('https://api.openai.com/profile') or {}
+        user_key = (auth_claim.get('user_id') or claims.get('sub')
+                    or claims.get('email') or profile.get('email'))
+        if user_key:
+            break
+    return (account_id, user_key)
 
 
 def copy_private(source, target):
@@ -78,11 +104,10 @@ class Store:
         if not valid_auth(home / 'auth.json'):
             raise ValueError('Chưa có phiên ChatGPT hợp lệ. Hãy đăng nhập lại.')
         config = self.load()
-        identity = json.loads((home / 'auth.json').read_text())['tokens']['account_id']
+        identity = auth_identity(home / 'auth.json')
         for existing in config['accounts']:
             if existing != name:
-                other = json.loads((self.account_home(existing) / 'auth.json').read_text())
-                if (other.get('tokens') or {}).get('account_id') == identity:
+                if auth_identity(self.account_home(existing) / 'auth.json') == identity:
                     raise ValueError('Tài khoản này đã được thêm dưới tên khác.')
         if name not in config['accounts']:
             config['accounts'].append(name)
@@ -91,13 +116,22 @@ class Store:
             config['active'] = name
         self.save(config)
 
+    def ensure_active_auth(self):
+        config = self.load()
+        active = config.get('active')
+        if not active or valid_auth(self.runtime / 'auth.json'):
+            return False
+        source = self.account_home(active) / 'auth.json'
+        if not valid_auth(source):
+            return False
+        copy_private(source, self.runtime / 'auth.json')
+        return True
+
     def save_active(self):
         config = self.load()
         if config['active'] and valid_auth(self.runtime / 'auth.json'):
             target = self.account_home(config['active']) / 'auth.json'
-            current = json.loads((self.runtime / 'auth.json').read_text())['tokens']['account_id']
-            saved = json.loads(target.read_text())['tokens']['account_id']
-            if current == saved:
+            if auth_identity(self.runtime / 'auth.json') == auth_identity(target):
                 copy_private(self.runtime / 'auth.json', target)
 
     def activate(self, name):

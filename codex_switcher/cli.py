@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .store import ROOT, Store, atomic_json, copy_private, valid_auth
+from .store import ROOT, Store, atomic_json, auth_identity, copy_private, valid_auth
 
 
 def request(store, data):
@@ -106,12 +106,11 @@ def main():
                                      'login'], env=store.env(home))
             if result.returncode:
                 raise ValueError('Chưa đăng nhập xong; có thể chạy lại lệnh add.')
-            # Prevent multiple labels for the same account (quota would be identical).
-            identity = json.loads((home / 'auth.json').read_text())['tokens']['account_id']
+            # Prevent multiple labels for the same account/user (quota would be identical).
+            identity = auth_identity(home / 'auth.json')
             for name in config['accounts']:
                 if name != args.name:
-                    other = json.loads((store.account_home(name) / 'auth.json').read_text())
-                    if (other.get('tokens') or {}).get('account_id') == identity:
+                    if auth_identity(store.account_home(name) / 'auth.json') == identity:
                         raise ValueError('Tài khoản này đã được thêm dưới tên khác.')
             store.register(args.name)
             store.status(message='Đã thêm tài khoản.')

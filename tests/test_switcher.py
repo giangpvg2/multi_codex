@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import select
@@ -17,7 +18,44 @@ def auth(name):
                        'account_id': name}}
 
 
+def team_auth(account_id, user_id, email):
+    payload = base64.urlsafe_b64encode(json.dumps({
+        'email': email,
+        'sub': f'auth0|{user_id}',
+        'https://api.openai.com/auth': {'user_id': user_id},
+    }).encode()).decode().rstrip('=')
+    return {'tokens': {'access_token': 'fake-access', 'refresh_token': 'fake-refresh',
+                       'account_id': account_id, 'id_token': f'hdr.{payload}.sig'}}
+
+
 class StoreTests(unittest.TestCase):
+    def test_team_users_with_same_account_id_can_both_register(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            atomic_json(store.account_home('user1') / 'auth.json',
+                        team_auth('shared-team', 'u1', 'u1@example.com'))
+            atomic_json(store.account_home('user2') / 'auth.json',
+                        team_auth('shared-team', 'u2', 'u2@example.com'))
+            atomic_json(store.account_home('dup1') / 'auth.json',
+                        team_auth('shared-team', 'u1', 'u1@example.com'))
+            store.register('user1')
+            store.register('user2')
+            self.assertEqual(store.load()['accounts'], ['user1', 'user2'])
+            with self.assertRaises(ValueError):
+                store.register('dup1')
+
+    def test_ensure_active_auth_restores_missing_runtime_auth(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            atomic_json(store.account_home('alpha') / 'auth.json', auth('alpha'))
+            store.register('alpha')
+            (store.runtime / 'auth.json').unlink()
+            self.assertFalse((store.runtime / 'auth.json').exists())
+            self.assertTrue(store.ensure_active_auth())
+            self.assertTrue(valid_auth(store.runtime / 'auth.json'))
+            self.assertEqual(stat.S_IMODE((store.runtime / 'auth.json').stat().st_mode), 0o600)
+            self.assertFalse(store.ensure_active_auth())
+
     def test_status_keeps_backend_metadata_but_never_another_accounts_quota(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(tmp)
