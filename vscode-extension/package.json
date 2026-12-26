@@ -1,0 +1,29 @@
+{
+  "name": "codex-account-switcher-local",
+  "displayName": "Codex Account Switcher (Local Preview)",
+  "description": "Local account manager and quota failover companion for Codex.",
+  "version": "0.1.3",
+  "publisher": "local-tools",
+  "engines": { "vscode": "^1.96.0" },
+  "main": "./extension.js",
+  "activationEvents": ["onStartupFinished"],
+  "contributes": {
+    "configuration": {
+      "title": "Codex Switcher",
+      "properties": {
+        "codexSwitcher.launcherPath": {
+          "type": ["string", "null"],
+          "default": null,
+          "scope": "application",
+          "restricted": true,
+          "description": "Optional absolute path to the multi-codex launcher. Normally configured by install.sh."
+        }
+      }
+    },
+    "commands": [
+      {"command": "codexSwitcher.quotas", "title": "Codex Switcher: View All Account Quotas"},
+      {"command": "codexSwitcher.menu", "title": "Codex Switcher: Accounts"},
+      {"command": "codexSwitcher.open", "title": "Codex Switcher: Open This Project in Isolated Window"}
+    ]
+  }
+}
