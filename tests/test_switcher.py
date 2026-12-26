@@ -250,6 +250,51 @@ class ProtocolTests(unittest.TestCase):
             self.assertEqual(store.load()['active'], 'alpha')
             self.stop(proc)
 
+    def test_multiple_windows_share_home_and_switch_together(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            for name in ('alpha', 'beta'):
+                atomic_json(store.account_home(name) / 'auth.json', auth(name))
+                store.register(name)
+            env = dict(os.environ, CODEX_SWITCHER_HOME=tmp,
+                       CODEX_SWITCHER_REAL_CLI=str(ROOT / 'tests/fake_cli.py'),
+                       FAKE_TRACE=str(Path(tmp) / 'trace.jsonl'), FAKE_MODE='ok')
+
+            def spawn():
+                proc = subprocess.Popen([str(ROOT / 'switcher'), 'app-server'], env=env,
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, bufsize=0)
+                self.addCleanup(self.stop, proc)
+                return proc
+
+            p1 = spawn()
+            p2 = spawn()
+            self.buffer = b''
+            for p in (p1, p2):
+                self.send(p, {'id': 1, 'method': 'initialize',
+                              'params': {'clientInfo': {'name': 'test', 'version': '1'}}})
+                self.until(p, lambda m: m.get('id') == 1)
+                self.buffer = b''
+                self.send(p, {'method': 'initialized', 'params': {}})
+
+            # Both windows must keep separate per-process sockets.
+            self.assertEqual(len(list(store.controls.glob('*.sock'))), 2)
+
+            result = subprocess.run([str(ROOT / 'switcher'), 'switch', 'beta'], env=env,
+                                    capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(store.load()['active'], 'beta')
+
+            for p in (p1, p2):
+                self.buffer = b''
+                self.until(p, lambda m: m.get('method') == 'account/updated')
+
+            # Closing one window leaves status.running=True while the other is alive.
+            self.stop(p1)
+            state = json.loads((store.root / 'status.json').read_text())
+            self.assertTrue(state['running'])
+            self.stop(p2)
+
 
 if __name__ == '__main__':
     unittest.main()

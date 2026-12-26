@@ -1,4 +1,6 @@
+from contextlib import contextmanager
 import base64
+import fcntl
 import json
 import os
 import re
@@ -82,7 +84,31 @@ class Store:
         self.root.chmod(0o700)
         self.runtime = self.root / 'runtime'
         self.runtime.mkdir(exist_ok=True, mode=0o700)
+        self.controls = self.root / 'controls'
+        self.controls.mkdir(exist_ok=True, mode=0o700)
         self.config_path = self.root / 'switcher.json'
+
+    @contextmanager
+    def lock(self):
+        """Serialize writes to switcher.json and runtime/auth.json across windows."""
+        path = self.root / 'state.lock'
+        with open(path, 'a+') as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+    def control_socket(self, pid=None):
+        return self.controls / f'{os.getpid() if pid is None else pid}.sock'
+
+    def control_sockets(self):
+        sockets = sorted(self.controls.glob('*.sock'),
+                         key=lambda p: p.stat().st_mtime, reverse=True)
+        legacy = self.root / 'control.sock'
+        if legacy.exists():
+            sockets.append(legacy)
+        return sockets
 
     def load(self):
         if not self.config_path.exists():
@@ -103,47 +129,51 @@ class Store:
         home = self.account_home(name)
         if not valid_auth(home / 'auth.json'):
             raise ValueError('Chưa có phiên ChatGPT hợp lệ. Hãy đăng nhập lại.')
-        config = self.load()
-        identity = auth_identity(home / 'auth.json')
-        for existing in config['accounts']:
-            if existing != name:
-                if auth_identity(self.account_home(existing) / 'auth.json') == identity:
-                    raise ValueError('Tài khoản này đã được thêm dưới tên khác.')
-        if name not in config['accounts']:
-            config['accounts'].append(name)
-        if not config['active']:
-            copy_private(home / 'auth.json', self.runtime / 'auth.json')
-            config['active'] = name
-        self.save(config)
+        with self.lock():
+            config = self.load()
+            identity = auth_identity(home / 'auth.json')
+            for existing in config['accounts']:
+                if existing != name:
+                    if auth_identity(self.account_home(existing) / 'auth.json') == identity:
+                        raise ValueError('Tài khoản này đã được thêm dưới tên khác.')
+            if name not in config['accounts']:
+                config['accounts'].append(name)
+            if not config['active']:
+                copy_private(home / 'auth.json', self.runtime / 'auth.json')
+                config['active'] = name
+            self.save(config)
 
     def ensure_active_auth(self):
-        config = self.load()
-        active = config.get('active')
-        if not active or valid_auth(self.runtime / 'auth.json'):
-            return False
-        source = self.account_home(active) / 'auth.json'
-        if not valid_auth(source):
-            return False
-        copy_private(source, self.runtime / 'auth.json')
-        return True
+        with self.lock():
+            config = self.load()
+            active = config.get('active')
+            if not active or valid_auth(self.runtime / 'auth.json'):
+                return False
+            source = self.account_home(active) / 'auth.json'
+            if not valid_auth(source):
+                return False
+            copy_private(source, self.runtime / 'auth.json')
+            return True
 
     def save_active(self):
-        config = self.load()
-        if config['active'] and valid_auth(self.runtime / 'auth.json'):
-            target = self.account_home(config['active']) / 'auth.json'
-            if auth_identity(self.runtime / 'auth.json') == auth_identity(target):
-                copy_private(self.runtime / 'auth.json', target)
+        with self.lock():
+            config = self.load()
+            if config['active'] and valid_auth(self.runtime / 'auth.json'):
+                target = self.account_home(config['active']) / 'auth.json'
+                if auth_identity(self.runtime / 'auth.json') == auth_identity(target):
+                    copy_private(self.runtime / 'auth.json', target)
 
     def activate(self, name):
-        config = self.load()
-        if name not in config['accounts']:
-            raise ValueError('Tài khoản chưa được thêm.')
-        source = self.account_home(name) / 'auth.json'
-        if not valid_auth(source):
-            raise ValueError('Phiên đăng nhập không hợp lệ.')
-        copy_private(source, self.runtime / 'auth.json')
-        config['active'] = name
-        self.save(config)
+        with self.lock():
+            config = self.load()
+            if name not in config['accounts']:
+                raise ValueError('Tài khoản chưa được thêm.')
+            source = self.account_home(name) / 'auth.json'
+            if not valid_auth(source):
+                raise ValueError('Phiên đăng nhập không hợp lệ.')
+            copy_private(source, self.runtime / 'auth.json')
+            config['active'] = name
+            self.save(config)
 
     def binary(self):
         override = os.environ.get('CODEX_SWITCHER_REAL_CLI')

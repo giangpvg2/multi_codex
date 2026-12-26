@@ -1,7 +1,6 @@
 """JSON-lines transport proxy. No HTTP interception, token forging or prompt replay."""
 import asyncio
 import copy
-import fcntl
 import json
 import os
 import signal
@@ -53,6 +52,7 @@ class Proxy:
         self.next_quota = None
         self.account_epoch = uuid.uuid4().hex
         self.quota_snapshot = None
+        self.current_account = store.load().get('active')
 
     def emit(self, message):
         print(json.dumps(message, separators=(',', ':')), flush=True)
@@ -249,22 +249,26 @@ class Proxy:
         result = await self.rpc('thread/resume', info['resume'])
         self.remember_thread(info['resume'], result)
 
+    def busy(self):
+        return bool(self.active_turns or self.pending or self.server_requests)
+
     async def switch(self, name):
         async with self.switch_lock:
-            if self.active_turns or self.pending or self.server_requests:
+            if self.busy():
                 raise ValueError('Còn tác vụ hoặc yêu cầu phê duyệt đang chờ. Chưa đổi tài khoản.')
             config = self.store.load()
-            if name == config['active']:
+            if name == self.current_account and name == config['active']:
                 return
             if name not in config['accounts']:
                 raise ValueError('Tài khoản chưa được thêm.')
             self.ready.clear()
-            previous = config['active']
+            previous = self.current_account or config['active']
             self.quota_snapshot = None
             self.status('Đang chuyển tài khoản…')
             try:
                 await self.stop_backend()
                 self.store.activate(name)
+                self.current_account = name
                 self.loaded.clear()
                 await self.start_backend(reinitialize=True)
                 await self.rpc('account/read', {'refreshToken': False})
@@ -277,6 +281,7 @@ class Proxy:
                 await self.stop_backend()
                 if previous:
                     self.store.activate(previous)
+                    self.current_account = previous
                 self.loaded.clear()
                 await self.start_backend(reinitialize=True)
                 self.quota_snapshot = None
@@ -338,10 +343,13 @@ class Proxy:
         if method == 'initialize':
             self.init = copy.deepcopy(msg.get('params') or {})
         if method in ('turn/start', 'turn/steer'):
+            if method == 'turn/start':
+                active = self.store.load().get('active')
+                if active and active != self.current_account and not self.busy():
+                    await self.switch(active)
+                self.chain.clear()
             tid = (msg.get('params') or {}).get('threadId')
             await self.ensure_loaded(tid)
-            if method == 'turn/start':
-                self.chain.clear()
         if method and 'id' in msg:
             self.pending[msg['id']] = msg
         elif not method and 'id' in msg:
@@ -351,7 +359,12 @@ class Proxy:
     async def control(self, reader, writer):
         try:
             data = json.loads(await asyncio.wait_for(reader.readline(), 5))
-            if data.get('action') == 'switch':
+            if data.get('action') == 'can-switch':
+                if not self.init:
+                    raise ValueError('Codex chưa khởi tạo xong ở một cửa sổ.')
+                if self.busy():
+                    raise ValueError('Còn tác vụ hoặc yêu cầu phê duyệt đang chờ ở một cửa sổ khác. Chưa đổi tài khoản.')
+            elif data.get('action') == 'switch':
                 if not self.init:
                     raise ValueError('Codex chưa khởi tạo xong.')
                 self.cancel_continue = True
@@ -381,12 +394,7 @@ class Proxy:
         await writer.wait_closed()
 
     async def run(self):
-        lock = open(self.store.root / 'proxy.lock', 'w')
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise ValueError('Chỉ mở một cửa sổ Codex Switcher cùng lúc.')
-        socket_path = self.store.root / 'control.sock'
+        socket_path = self.store.control_socket()
         socket_path.unlink(missing_ok=True)
         server = await asyncio.start_unix_server(self.control, path=socket_path)
         os.chmod(socket_path, 0o600)
@@ -417,5 +425,6 @@ class Proxy:
             await server.wait_closed()
             await self.stop_backend()
             socket_path.unlink(missing_ok=True)
-            self.status('Đã đóng.', running=False)
-            lock.close()
+            others = [p for p in self.store.control_sockets() if p != socket_path]
+            if not others:
+                self.status('Đã đóng.', running=False)

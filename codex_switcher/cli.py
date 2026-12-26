@@ -11,16 +11,36 @@ from pathlib import Path
 from .store import ROOT, Store, atomic_json, auth_identity, copy_private, valid_auth
 
 
-def request(store, data):
+def request_socket(socket_path, data, timeout=90):
     with socket.socket(socket.AF_UNIX) as client:
-        client.settimeout(max(90, len(store.load()['accounts']) * 35)
-                          if data.get('action') == 'quota-all' else 90)
-        client.connect(str(store.root / 'control.sock'))
+        client.settimeout(timeout)
+        client.connect(str(socket_path))
         client.sendall((json.dumps(data) + '\n').encode())
         result = json.loads(client.makefile().readline())
     if not result.get('ok'):
         raise ValueError(result.get('error', 'Không hoàn tất được yêu cầu.'))
     return result
+
+
+def live_sockets(store):
+    active = []
+    for path in store.control_sockets():
+        try:
+            request_socket(path, {'action': 'status'}, timeout=3)
+            active.append(path)
+        except (ConnectionRefusedError, FileNotFoundError, OSError, json.JSONDecodeError):
+            if path.parent == store.controls:
+                path.unlink(missing_ok=True)
+    return active
+
+
+def request(store, data):
+    timeout = (max(90, len(store.load()['accounts']) * 35)
+               if data.get('action') == 'quota-all' else 90)
+    sockets = live_sockets(store)
+    if not sockets:
+        raise FileNotFoundError('Không có cửa sổ Codex Switcher nào đang chạy.')
+    return request_socket(sockets[0], data, timeout=timeout)
 
 
 def setup(store):
@@ -56,9 +76,10 @@ def main():
             asyncio.run(Proxy(store, args).run())
         except (KeyboardInterrupt, asyncio.CancelledError):
             pass
-        except Exception:
-            print('Codex Switcher: không khởi động được. Xem trạng thái trong trình quản lý.',
-                  file=sys.stderr)
+        except Exception as exc:
+            detail = str(exc) if isinstance(exc, ValueError) else (
+                'không khởi động được. Xem trạng thái trong trình quản lý.')
+            print(f'Codex Switcher: {detail}', file=sys.stderr)
             sys.exit(1)
         return
     if len(sys.argv) > 1 and sys.argv[1] not in commands and sys.argv[1] not in ('-h', '--help'):
@@ -120,8 +141,12 @@ def main():
             for name in config['accounts']:
                 print(('* ' if name == config['active'] else '  ') + name)
         elif args.command == 'switch':
-            if (store.root / 'control.sock').exists():
-                request(store, {'action': 'switch', 'name': args.name})
+            sockets = live_sockets(store)
+            if sockets:
+                for sock in sockets:
+                    request_socket(sock, {'action': 'can-switch'})
+                for sock in sockets:
+                    request_socket(sock, {'action': 'switch', 'name': args.name})
             else:
                 store.save_active()
                 store.activate(args.name)
@@ -151,7 +176,7 @@ def main():
             result = request(store, {'action': 'quota'})
             print(json.dumps(result.get('quota'), ensure_ascii=False, indent=2))
         elif args.command == 'quota-all':
-            if (store.root / 'control.sock').exists():
+            if live_sockets(store):
                 result = request(store, {'action': 'quota-all'})['allQuotas']
             else:
                 from .quotas import collect_all
