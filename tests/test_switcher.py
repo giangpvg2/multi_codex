@@ -101,6 +101,42 @@ class StoreTests(unittest.TestCase):
                       {'codexErrorInfo': {'httpConnectionFailed': {'httpStatusCode': 429}}}):
             self.assertFalse(is_quota(error))
 
+    def test_remove_account_and_cleanup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            for name in ('alpha', 'beta'):
+                atomic_json(store.account_home(name) / 'auth.json', auth(name))
+                store.register(name)
+            config = store.load()
+            config['auto'] = True
+            store.save(config)
+            atomic_json(store.root / 'quota-all.json', {
+                'active': 'alpha',
+                'updatedAt': 1000,
+                'accounts': [{'name': 'alpha'}, {'name': 'beta'}],
+            })
+
+            with self.assertRaises(ValueError):
+                store.remove('alpha')
+
+            proc = subprocess.run([str(ROOT / 'switcher'), 'remove', 'beta'],
+                                  env=dict(os.environ, CODEX_SWITCHER_HOME=tmp),
+                                  capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse((store.root / 'accounts' / 'beta').exists())
+            updated = store.load()
+            self.assertEqual(updated['accounts'], ['alpha'])
+            self.assertEqual(updated['active'], 'alpha')
+            self.assertFalse(updated['auto'])
+            cached = json.loads((store.root / 'quota-all.json').read_text())
+            self.assertEqual([a['name'] for a in cached['accounts']], ['alpha'])
+
+            store.remove('alpha')
+            final_cfg = store.load()
+            self.assertEqual(final_cfg['accounts'], [])
+            self.assertIsNone(final_cfg['active'])
+            self.assertFalse((store.runtime / 'auth.json').exists())
+
 
 class ProtocolTests(unittest.TestCase):
     def start_proxy(self, tmp, mode='quota'):

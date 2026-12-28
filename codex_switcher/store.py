@@ -175,6 +175,33 @@ class Store:
             config['active'] = name
             self.save(config)
 
+    def remove(self, name):
+        home = self.account_home(name)
+        with self.lock():
+            config = self.load()
+            if name not in config['accounts']:
+                raise ValueError('Tài khoản chưa được thêm.')
+            if name == config.get('active'):
+                if len(config['accounts']) > 1:
+                    raise ValueError('Tài khoản này đang được dùng. Hãy chuyển sang tài khoản khác trước khi xóa.')
+                (self.runtime / 'auth.json').unlink(missing_ok=True)
+                config['active'] = None
+            config['accounts'] = [acc for acc in config['accounts'] if acc != name]
+            if len(config['accounts']) < 2:
+                config['auto'] = False
+            shutil.rmtree(home, ignore_errors=True)
+            self.save(config)
+            quota_all_path = self.root / 'quota-all.json'
+            if quota_all_path.exists():
+                try:
+                    cached = json.loads(quota_all_path.read_text())
+                    if isinstance(cached.get('accounts'), list):
+                        cached['accounts'] = [acc for acc in cached['accounts'] if acc.get('name') != name]
+                        cached['active'] = config['active']
+                        atomic_json(quota_all_path, cached)
+                except (OSError, ValueError):
+                    pass
+
     def binary(self):
         override = os.environ.get('CODEX_SWITCHER_REAL_CLI')
         if override:

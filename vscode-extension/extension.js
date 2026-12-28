@@ -111,6 +111,7 @@ function activate(context) {
          description: quotaText(state.quota, config.active)},
         {label: '$(folder-opened) Mở thư mục dự án khác', action: 'folder'},
         {label: '$(add) Thêm tài khoản', action: 'add'},
+        {label: '$(trash) Xóa tài khoản', action: 'remove'},
         {label: `$(sync) ${config.auto ? 'Tắt' : 'Bật'} tự chuyển khi hết quota`, action: 'auto'},
         ...config.accounts.map(name => ({label: `${name === config.active ? '$(check)' : '$(account)'} ${name}`,
                                          action: 'switch', name}))
@@ -135,6 +136,32 @@ function activate(context) {
         const terminal = vscode.window.createTerminal({name: `Đăng nhập ${name}`,
           shellPath: resolveLauncher(), shellArgs: ['add', name]});
         terminal.show();
+      } else if (pick.action === 'remove') {
+        if (!config.accounts.length) {
+          vscode.window.showInformationMessage('Chưa có tài khoản nào để xóa.');
+          return;
+        }
+        const target = await vscode.window.showQuickPick(
+          config.accounts.map(name => ({
+            label: `${name === config.active ? '$(check)' : '$(account)'} ${name}`,
+            description: name === config.active ? 'đang dùng' : '',
+            name
+          })),
+          {title: 'Chọn tài khoản cần xóa'}
+        );
+        if (!target) return;
+        if (target.name === config.active && config.accounts.length > 1) {
+          vscode.window.showWarningMessage('Hãy chuyển sang tài khoản khác trước khi xóa tài khoản đang dùng.');
+          return;
+        }
+        const confirm = await vscode.window.showWarningMessage(
+          `Xóa tài khoản "${target.name}" khỏi Codex Switcher?`,
+          {modal: true},
+          'Xóa'
+        );
+        if (confirm !== 'Xóa') return;
+        await run(['remove', target.name]);
+        vscode.window.showInformationMessage(`Đã xóa tài khoản ${target.name}.`);
       } else if (pick.action === 'auto') {
         await run(['auto', config.auto ? 'off' : 'on']);
       } else {

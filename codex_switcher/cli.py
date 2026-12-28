@@ -65,7 +65,7 @@ def setup(store):
 
 
 def main():
-    commands = {'setup', 'add', 'import-current', 'switch', 'list', 'auto', 'open', 'status', 'quota', 'quota-all'}
+    commands = {'setup', 'add', 'import-current', 'switch', 'remove', 'list', 'auto', 'open', 'status', 'quota', 'quota-all'}
     # The official extension invokes this executable as if it were its CLI.
     if 'app-server' in sys.argv[1:] and not any(
             x in sys.argv for x in ('generate-ts', 'generate-json-schema', 'daemon', 'proxy')):
@@ -89,7 +89,7 @@ def main():
     parser = argparse.ArgumentParser(description='Codex Account Switcher — local Linux prototype')
     sub = parser.add_subparsers(dest='command', required=True)
     sub.add_parser('setup')
-    for command in ('add', 'import-current', 'switch'):
+    for command in ('add', 'import-current', 'switch', 'remove'):
         cmd = sub.add_parser(command)
         cmd.add_argument('name')
     sub.add_parser('list')
@@ -152,6 +152,10 @@ def main():
                 store.activate(args.name)
                 store.status(message='Đã chọn tài khoản cho lần mở tới.')
             print('Đã chuyển tài khoản.')
+        elif args.command == 'remove':
+            store.remove(args.name)
+            store.status(message='Đã xóa tài khoản.')
+            print('Đã xóa tài khoản.')
         elif args.command == 'auto':
             config = store.load()
             if args.mode == 'on' and len(config['accounts']) < 2:
